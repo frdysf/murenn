@@ -16,6 +16,7 @@ from .dtcwt.transform1d import DTCWTDirect, DTCWTInverse
 from .version import version as __version__
 from .dtcwt.nn import MuReNNDirect
 from .dtcwt.udtcwt1d import UDTCWTDirect
+from .dtcwt.waspaa2023 import DTCWTForward
 
 # PytW-like aliases
 DTCWT = DTCWTDirect
