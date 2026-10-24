@@ -26,3 +26,13 @@ def test_waspaa2023_grad():
     loss = sum((y.abs() ** 2).sum() for y in yh)
     loss.backward()
     assert torch.isfinite(x.grad).all()
+
+
+@pytest.mark.parametrize("Q", [[13, 12, 12, 12, 12, 12, 12, 10], [4] + [3] * 9])
+def test_waspaa2023_murenn_shapes(Q):
+    from murenn.dtcwt.waspaa2023 import MuReNN
+    model = MuReNN(Q=Q, stride=256)
+    y = model(torch.randn(2, 2 ** 12))
+    assert y.shape == (2, sum(Q), 17)
+    assert sorted(n for n, _ in model.named_parameters()) == sorted(
+        f"psis.{j}.weight" for j in range(len(Q)))

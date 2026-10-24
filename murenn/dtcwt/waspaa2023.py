@@ -123,3 +123,62 @@ class DTCWTForward(torch.nn.Module):
         if True in self.include_scale:
             return x_phis, x_psis
         return (x_phia + 1j * x_phib), x_psis
+
+
+class MuReNN(torch.nn.Module):
+    """The MuReNN student of Lostanlen et al. (WASPAA 2023): one learnable Conv1d per DTCWT octave,
+    applied to the real and imaginary parts, then the squared modulus.
+
+    Port of lostanlen2023waspaa/student.py:151-201 without its Lightning training wrapper. Parameter
+    names match the paper's (`psis.<j>.weight`), so its checkpoints load directly.
+
+    Args:
+        Q (list of int): number of filters per octave j = 0..J-1, finest octave first. The paper
+            derives it from a teacher's octave tags: Q[j] = count of channels tagged j.
+        stride (int): hop between output frames, in input samples.
+        Q_multiplier (int): kernel size of octave j is Q_multiplier * Q[j]. Default 16, as in the
+            paper.
+
+    Input (B, T) or (B, 1, T), with T a multiple of 2**len(Q). Output (B, sum(Q), T_out), channels
+    ordered from low to high frequency (the paper flips the finest-first octave order).
+    """
+
+    def __init__(self, Q, stride, Q_multiplier=16):
+        super().__init__()
+        self.Q = list(Q)
+        self.J_psi = len(self.Q) - 1
+        self.stride = stride
+        self.tfm = DTCWTForward(J=1 + self.J_psi, alternate_gh=True, include_scale=False)
+
+        psis = []
+        for j in range(1 + self.J_psi):
+            kernel_size = Q_multiplier * self.Q[j]
+            # The first two levels share a sampling rate; each further level halves it.
+            stride_j = stride if j == 0 else stride // (2 ** (j - 1))
+            psis.append(torch.nn.Conv1d(
+                in_channels=1,
+                out_channels=self.Q[j],
+                kernel_size=kernel_size,
+                stride=stride_j,
+                bias=False,
+                padding=kernel_size // 2,
+            ))
+        self.psis = torch.nn.ModuleList(psis)
+
+    def forward(self, x):
+        x = x.reshape(x.shape[0], 1, x.shape[-1])
+        _, x_levels = self.tfm(x)
+        Ux = []
+        for j_psi in range(1 + self.J_psi):
+            x_level = x_levels[j_psi].type(torch.complex64) / (2 ** j_psi)
+            Wx_real = self.psis[j_psi](x_level.real)
+            Wx_imag = self.psis[j_psi](x_level.imag)
+            Ux_j = Wx_real * Wx_real + Wx_imag * Wx_imag
+            if j_psi == 0:
+                N_j = Ux_j.shape[-1]
+            else:
+                Ux_j = Ux_j[:, :, :N_j]
+            Ux.append(Ux_j)
+        Ux = torch.cat(Ux, dim=1)
+        # Flip the channel axis so that frequencies range from low to high.
+        return torch.flip(Ux, dims=(-2,))
